@@ -2449,20 +2449,19 @@ lace_release_memory(void)
 }
 
 /**
- * Main Lace worker implementation.
- * Steal from random victims until "quit" is set.
- */
-/**
  * Sentinels (idle_sentinels = K): while some worker runs a task, up to K
- * idle workers stay awake instead of sleeping. A sentinel tries every other
- * worker once per round and naps LACE_SENTINEL_NAP_US between rounds, so it
- * finds new work within a round and wakes a sleeper, at a small fraction of a
- * core. It also takes external tasks (lace_run_task), so a caller need not
- * wake a sleeping worker while there is a sentinel. When no worker has run a
- * task for LACE_SENTINEL_GRACE_US, it goes to sleep like the others: calls
- * from outside with short gaps find a sentinel awake, and a program that
- * stopped using Lace pays only for that grace period. Sleeping workers then
- * back off exponentially to LACE_IDLE_FUTEX_TIMEOUT_MAX (100 ms).
+ * idle workers stay awake instead of sleeping. A sentinel looks at every
+ * other worker's deque once per round (lace_sentinel; it never steals) and
+ * naps LACE_SENTINEL_NAP_US between rounds, at a small fraction of a core.
+ * When it sees a task, an external task or an interrupt, it gives up its
+ * slot and returns to the steal loop, which handles it: a steal there wakes
+ * sleepers for the work the victim has left. A caller of lace_run_task need
+ * not wake a sleeping worker while there is a sentinel, and ends a
+ * sentinel's nap. When no worker has run a task for LACE_SENTINEL_GRACE_US,
+ * a sentinel goes to sleep like the others: calls from outside with short
+ * gaps find a sentinel awake, and a program that stopped using Lace pays
+ * only for that grace period. Sleeping workers then back off exponentially
+ * to LACE_IDLE_FUTEX_TIMEOUT_MAX (100 ms).
  */
 LACE_UNUSED static int
 lace_claim_sentinel(void)

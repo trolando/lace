@@ -186,82 +186,125 @@ after an idle period should start quickly; the scheduling experiments
 (:doc:`scheduling-experiments`) measured each of the mechanisms below
 against alternatives on several machines.
 
-**Stage 1: Yield (0-256 failed attempts).** The worker calls
-``sched_yield()`` (or ``SwitchToThread()`` on Windows) on each
-iteration. This gives the OS scheduler an opportunity to run other
-threads while remaining responsive to new work. No PAUSE stage
-precedes this: on modern out-of-order CPUs, PAUSE instructions
-provide insufficient throttling and the core continues to drive
-cache-coherence traffic at near-full rate.
+**Stage 1: Search, paid for by work.** An idle worker searches (steal
+attempts, with a ``PAUSE`` per round and a yield about every
+``LACE_IDLE_SPIN_YIELD_US``, 5 µs) while its *search balance* is
+positive. The balance is the worker's own and is kept across nested
+steal loops. Searching spends it: every nanosecond of a steal loop that
+is not spent running a task. Work earns it: a worthwhile stolen task
+(see below) or an external task adds ``alpha`` times its useful time,
+that is its run time without the search in leapfrog and without
+interrupts (``NEWFRAME``, ``TOGETHER``), which their own steal loops
+account for. The balance starts at a fixed value in every run and stays
+within plus and minus a cap; no wake-up or timeout refills it. So a
+worker that keeps finding work searches through longer gaps, and a
+worker that finds only crumbs soon stops. Sleeping and sentinel duty
+cost nothing. Waiting at a ``SYNC`` whose task was stolen (leapfrogging)
+is outside the balance: the waiting worker keeps helping its thief.
 
-**Tiny steals.** A successful steal resets the backoff only if the stolen
-task was worth a steal. Otherwise, with many idle workers and only small
-tasks, the thieves keep succeeding at stealing worthless tasks and never
-back off (a *steal storm*), and every stolen task makes its owner's join
-remote. A stolen task counts as a failed steal if it ran shorter than
-``LACE_IDLE_STEAL_MIN_X`` (16) times the thief's running average of its
-steal cost (the time from the attempt until it holds the task, a few
-cache-line transfers, more across chiplets and sockets and under
-contention). Each sample moves the average by at most an eighth, between
-half and twice its value, so a preempted steal does not throw it off. A
-lost race for a task (``LACE_BUSY``) does not reset the backoff either.
+The idle mode (``lace_set_idle_mode``, or ``LACE_IDLE`` in the
+environment) sets the constants at ``lace_start``, with P the
+number of workers:
+
+=============== ============== ============================== ===== ========= ============
+Mode            Start          Cap                            alpha Sentinels Short naps
+=============== ============== ============================== ===== ========= ============
+balanced        250 µs         1 ms                           8     2         20 ms
+energy          min(250 µs,    min(1 ms, 16 µs × (P-1))       4     1         none
+                cap)
+performance     10 ms          10 ms                          64    2         20 ms
+=============== ============== ============================== ===== ========= ============
+
+No PAUSE-only stage precedes the yields: on modern out-of-order CPUs,
+PAUSE instructions provide insufficient throttling and the core
+continues to drive cache-coherence traffic at near-full rate.
+
+**Tiny steals.** A stolen task earns search balance only if it was worth
+a steal. Otherwise, with many idle workers and only small tasks, the
+thieves keep succeeding at stealing worthless tasks and never stop (a
+*steal storm*), and every stolen task makes its owner's join remote. A
+stolen task is a *crumb* if it ran shorter than ``LACE_IDLE_STEAL_MIN_X``
+(16) times the thief's running average of its steal cost (the time from
+the attempt until it holds the task, a few cache-line transfers, more
+across chiplets and sockets and under contention). Each sample moves the
+average by at most an eighth, between half and twice its value, so a
+preempted steal does not throw it off. A crumb's time counts as search.
+After a crumb the thief does not prefer that victim for its next steal,
+and its next steal wakes no sleepers for the tasks left at the victim
+unless no sentinel watches. A lost race for a task (``LACE_BUSY``) earns
+nothing either.
 
 **Sentinels.** Before it sleeps, a worker becomes a *sentinel* if fewer
-than ``LACE_IDLE_SENTINELS`` (2) workers are, and it ran a task since it
-last slept or another worker runs one now. A sentinel looks at every
-other worker's deque in rounds (it only looks, it never steals), spins
-for ``LACE_SENTINEL_SPIN_US`` (200 µs) after it became one, and then
-naps ``LACE_SENTINEL_NAP_US`` (20 µs, with a timer slack of 1 µs on Linux)
-on a futex between rounds; ``lace_run_task`` ends such a nap at once.
-When a sentinel sees work, or an external task, it gives up its slot and
-returns to the steal loop, which steals; while it was a sentinel it
-never ran a task, so the slot always stands for a watching worker. A
-sentinel retires when no worker has run a task for
-``LACE_SENTINEL_GRACE_US`` (10 ms).
+than the mode's number of sentinels (2 in balanced mode) are, and it ran
+a task since it last slept or another worker runs one now. A sentinel
+looks at every other worker's deque in rounds, starting at a random
+victim (it only looks, it never steals; an empty deque is asked to share
+work). It yields between rounds for ``LACE_SENTINEL_SPIN_US`` (200 µs)
+after it became one, and then naps ``LACE_SENTINEL_NAP_US`` (20 µs, with a
+timer slack of 1 µs on Linux) on a futex between rounds;
+``lace_run_task``, a new frame, ``lace_release_memory`` and ``lace_stop``
+end such a nap at once. When a sentinel sees work, an external task or an
+interrupt, it gives up its slot and returns to the steal loop, which
+handles it; while it was a sentinel it never ran a task, so the slot
+always stands for a watching worker. If the work it saw was gone or a
+crumb, it naps first when it becomes a sentinel again. A sentinel retires
+when no worker has run a task for ``LACE_SENTINEL_GRACE_US`` (10 ms).
 
-**Stage 2: Futex sleep.** The worker increments an ``n_sleeping`` counter,
-then enters ``futex_wait`` on a shared ``wake_futex`` word. Because a
-sentinel watches while any worker is active, the timeout can grow: it
-starts at 100 µs and doubles per sleep up to 100 ms, so an idle Lace
-wakes rarely. For ``LACE_IDLE_SHALLOW_US`` (20 ms) after it ran a task, a
-worker keeps the shortest timeout, so that its core stays in a shallow
-idle state and the next region starts fast.
+**Stage 2: Futex sleep.** Each worker sleeps on its own futex word, so a
+waker wakes chosen sleepers and no futex hash bucket is shared by all
+workers. The worker counts itself in ``n_sleeping``, marks its word, and
+checks every event that would wake it once more before it waits (an
+external task, a new frame, quitting, a memory release); every waker
+publishes its event before it reads the marks, so either side sees the
+other. Because a sentinel watches while any worker is active, the
+timeout can grow: it starts at 100 µs and doubles per sleep up to
+100 ms, so an idle Lace wakes rarely. For the mode's short-nap period
+(20 ms in balanced mode) after it ran a task, a worker keeps the
+shortest timeout, so that its core stays in a shallow idle state and the
+next region starts fast. After a timeout the worker probes once and goes
+back to sleep if there is nothing; a timeout does not refill its search
+balance.
 
 **Wake signals.** Workers are woken from futex sleep by:
 
 1. ``lace_run_task``: wakes one worker when an external task is
-   submitted, a worker sleeps and no sentinel watches, and the
-   submitter wakes a helper once the task is taken (see above).
+   submitted, a worker sleeps and no sentinel watches, or ends a
+   sentinel's nap; the submitter wakes a helper once the task is taken
+   (see above).
 
 2. A steal from the steal loop, before the stolen task runs: if the
-   victim still has stealable tasks, the thief wakes as many sleepers as
-   the victim has tasks left (one ``futex_wake``), so a large region gets
-   all workers in one round of wake-ups instead of a chain of them; if
-   no sentinel watches, it wakes one, for the work that the stolen task
-   will spawn (a region after a long idle).
+   victim still has stealable tasks and the thief's previous steal was
+   worthwhile, the thief wakes as many sleepers as the victim has tasks
+   left, so a large region gets all workers in one round of wake-ups
+   instead of a chain of them; if no sentinel watches, it wakes at least
+   one, for the work that the stolen task will spawn (a region after a
+   long idle).
 
-3. ``lace_stop``: wakes all sleeping workers so they observe the
-   quit flag and exit promptly.
+3. ``NEWFRAME`` and ``TOGETHER``, ``lace_release_memory`` and
+   ``lace_stop``: wake all sleeping workers and napping sentinels.
 
-The ``wake_futex`` word is incremented (``fetch_add``) before each
-``futex_wake`` call. This ensures the futex value has changed,
-preventing the lost-wake race where a worker enters ``futex_wait``
-between the value change and the wake signal.
+A waker claims a sleeper's word with an exchange, so only one waker wakes
+it, and issues one ``futex_wake`` per sleeper. It wakes the first
+sleepers in wake order: the same few are woken first, so the others back
+off deeply. With pinned workers on more than one package (Linux) the
+packages take turns, each from its lowest worker up, so consecutive
+wake-ups land on different packages; otherwise the lowest-numbered
+first.
 
-Only the worker that ran an external task resets its backoff; the
-others keep backing off, so that a stream of calls from outside Lace
-does not keep every idle worker spinning.
+External tasks give no worker's search balance more than the worker that
+ran one earns, so a stream of calls from outside Lace does not keep
+every idle worker spinning.
 
 A lone worker (``n_workers`` 1) has no victims, so every round of its
-loop counts as a failed attempt and it goes through the same stages.
+loop is search, and it goes through the same stages.
 
 **Steal result signalling.** ``lace_steal`` returns one of:
- 
+
 - ``LACE_STOLEN`` — task stolen (and run).
 - ``LACE_BUSY`` — CAS failed, another thief was concurrent.
 - ``LACE_NOWORK`` — victim has no stealable tasks.
- 
- 
+
+
 Futex portability
 -----------------
  
