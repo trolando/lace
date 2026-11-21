@@ -257,10 +257,7 @@ loop counts as a failed attempt and it goes through the same stages.
 
 **Steal result signalling.** ``lace_steal`` returns one of:
  
-- ``LACE_STOLEN`` — task stolen, victim still has more work
-  (``tail < split`` after CAS).
-- ``LACE_STOLEN_LAST`` — task stolen, but it was the last
-  stealable task.
+- ``LACE_STOLEN`` — task stolen (and run).
 - ``LACE_BUSY`` — CAS failed, another thief was concurrent.
 - ``LACE_NOWORK`` — victim has no stealable tasks.
  

@@ -450,7 +450,6 @@ static inline void lace_cpu_yield(void)
 #define LACE_STOLEN      ((lace_worker_public*)0)
 #define LACE_BUSY        ((lace_worker_public*)1)
 #define LACE_NOWORK      ((lace_worker_public*)2)
-#define LACE_STOLEN_LAST ((lace_worker_public*)3)
 
 /**
  * Thread handles
@@ -2355,7 +2354,7 @@ void lace_steal_random(lace_worker *_lace_worker)
 
         PR_COUNTSTEALS(_lace_worker, CTR_steal_tries);
         lace_worker_public *res = lace_steal(_lace_worker, victim);
-        if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
+        if (res == LACE_STOLEN) {
             PR_COUNTSTEALS(_lace_worker, CTR_steals);
         } else if (res == LACE_BUSY) {
             PR_COUNTSTEALS(_lace_worker, CTR_steal_busy);
@@ -2623,7 +2622,7 @@ void lace_steal_loop_CALL(lace_worker* lw, atomic_int* quit)
             PR_COUNTSTEALS(lw, CTR_steal_tries);
             const uint64_t steal_t0 = lace_now_ns();
             lace_worker_public *res = lace_steal(lw, *victim);
-            if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
+            if (res == LACE_STOLEN) {
                 PR_COUNTSTEALS(lw, CTR_steals);
                 last_victim = (unsigned int)(victim - workers);
                 /* A task shorter than a steal is worth counts as a failure:
@@ -4366,7 +4365,7 @@ lace_leapfrog_body(lace_worker *worker)
                     hops = 0;
                 }
                 lace_check_yield(worker);
-            } else if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
+            } else if (res == LACE_STOLEN) {
                 PR_COUNTSTEALS(worker, CTR_leaps);
                 if (hops > 0) { PR_COUNTSTEALS(worker, CTR_leap_trans); }
             } else if (res == LACE_BUSY) {
