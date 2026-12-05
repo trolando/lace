@@ -2,6 +2,70 @@
 
 All notable changes to Lace will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `TOGETHER` is only for void tasks. Every worker runs the same task, and
+  the result of one overwrote the arguments that the others still read, so
+  a `TOGETHER` of a task with a result gave wrong results; it no longer
+  compiles. Make such a task void.
+- `lace_stop` no longer waits for tasks that other threads called, as that
+  wait made every call from outside Lace slower. A program that calls tasks
+  from other threads must let those calls return before it calls
+  `lace_stop`. It still waits for a `lace_release_memory` in progress
+  (`test_stop_release`).
+- `lace_start` with a deque size of 0 now gives deques of 1 048 576 tasks.
+  2.3.0 announced that default, but `lace_start` still used 100 000. A
+  program with very deep recursion now runs where it ran out of deque
+  before; the deque is virtual memory, so only the pages in use take memory.
+- Mistakes that hung or read freed memory now stop the program with an
+  error: `lace_stop` while Lace does not run, calling a task from outside
+  Lace while Lace does not run, and a NEWFRAME or TOGETHER after a worker
+  left. `lace_worker_count` returns 0 after `lace_stop`.
+- A task whose result or arguments need more alignment than a `lace_task`
+  no longer compiles; such a task was misaligned in the deque. `lace_start`
+  stops with an error for a deque too large for its 32-bit indices.
+- NEWFRAME and TOGETHER, such as in Sylvan's garbage collection, take less
+  time, and while one worker still runs its part of a TOGETHER, the others
+  sleep instead of each keeping a CPU busy. Programs need no change.
+- A NEWFRAME or TOGETHER no longer waits for a task that another thread
+  called just before it: workers leave such tasks for after the frame.
+- Idle workers use less CPU: no spinning after a missed external task, and
+  no wake-up system calls when nobody sleeps.
+- In the energy mode, a worker that has not worked yet searches no longer
+  than in the balanced mode.
+- The build puts `lace_config.h` in `include/` of the build directory, so a
+  build configured inside `src` no longer leaks its options into other
+  builds; `-march=native` is only used when building for the build machine.
+- Windows: short sleeps no longer keep a CPU busy, and the default worker
+  count follows the calling thread's affinity, as on Linux.
+
+### Fixed
+
+- `TASK(void *, name, ...)` declared nothing.
+- `lace_is_completed_task` did not make the task's result visible.
+- A NEWFRAME or TOGETHER could crash on a spurious CAS failure.
+- `lace_release_memory` could return before all workers released, and
+  could use freed memory when run during `lace_stop`.
+- A buffer overflow with a `LACE_PIN` list that repeats CPUs; CPU numbers
+  above 65535 are rejected.
+- On 32-bit Linux with a 64-bit `time_t`, idle workers polled instead of
+  sleeping.
+- Two rare lost wake-ups of sleeping workers (idle loop and barrier).
+- The tables of the workers' packages stayed allocated after `lace_stop`.
+- The scratch arena's bounds checks could overflow.
+- `lace_is_running` had a data race with `lace_start` and `lace_stop`.
+- macOS: idle workers lost priority when they yielded, which could delay a
+  NEWFRAME by up to 10 ms on a busy machine.
+- Windows: the clock overflowed after 21 days of uptime, very long sleeps
+  could become infinite, and ARM64EC builds failed.
+- FreeBSD: the default worker count ignored the calling thread's affinity.
+
+### Added
+
+- CI cross-compiles for ARMv7.
+
 ## [2.8.1] - 2026-11-17
 
 ### Fixed
