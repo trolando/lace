@@ -997,8 +997,12 @@ typedef struct lace_worker_public lace_worker_public;
     void (*f)(lace_worker *, lace_task *);      \
     _Atomic(struct lace_worker_public*) thief;
 
+// 16 bytes, the alignment of max_align_t on x86-64 and aarch64: RUN, NEWFRAME
+// and TOGETHER put the task in a local lace_task, which must be aligned for
+// the task types, such as a long double result. (In the deque, every lace_task
+// is aligned to LACE_PADDING_TARGET.)
 typedef struct lace_task {
-    TASK_COMMON_FIELDS
+    LACE_ALIGN(16) TASK_COMMON_FIELDS
     char d[LACE_TASKSIZE-sizeof(void*)-sizeof(struct lace_worker_public*)];
 } lace_task;
 
@@ -1602,9 +1606,10 @@ echo
 echo "// Task macros for arity $r"
 echo
 
-# A type that needs more alignment than a pointer moves d: the task would not
-# sit in a lace_task slot as the other tasks do
-ALIGN_CHECK="static_assert(offsetof(task_##NAME, d) == offsetof(lace_task, d), \"task_\" #NAME \" needs a larger alignment than the lace_task struct has!\");"
+# A type that needs more alignment than a lace_task has would not be aligned in
+# a local lace_task, and on 32-bit targets a type that needs more alignment
+# than two pointers moves d, where lace_task_result reads it
+ALIGN_CHECK="static_assert(alignof(task_##NAME) <= alignof(lace_task) && offsetof(task_##NAME, d) == offsetof(lace_task, d), \"task_\" #NAME \" needs a larger alignment than the lace_task struct has!\");"
 
 # Create a void and a non-void version
 for isvoid in 0 1; do
