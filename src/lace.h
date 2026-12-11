@@ -994,8 +994,12 @@ struct __lace_common_fields_only { TASK_COMMON_FIELDS(_Task) };
 
 static_assert((LACE_COMMON_FIELD_SIZE % P_SZ) == 0, "LACE_COMMON_FIELD_SIZE is not a multiple of P_SZ");
 
+// 16 bytes, the alignment of max_align_t on x86-64 and aarch64: RUN, NEWFRAME
+// and TOGETHER put the task in a local Task, which must be aligned for the
+// task types, such as a long double result. (In the deque, every Task is
+// aligned to LACE_PADDING_TARGET.)
 typedef struct _Task {
-    TASK_COMMON_FIELDS(_Task)
+    LACE_ALIGN(16) TASK_COMMON_FIELDS(_Task)
     char d[LACE_TASKSIZE-sizeof(void*)-sizeof(struct _Worker*)];
 } Task;
 
@@ -1351,7 +1355,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * );                                                \
@@ -1668,7 +1672,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1);                                 \
@@ -1820,7 +1824,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1);                                  \
@@ -1985,7 +1989,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2);                  \
@@ -2137,7 +2141,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2);                   \
@@ -2302,7 +2306,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3);   \
@@ -2454,7 +2458,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3);    \
@@ -2619,7 +2623,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4);\
@@ -2771,7 +2775,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4);\
@@ -2936,7 +2940,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5);\
@@ -3088,7 +3092,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5);\
@@ -3253,7 +3257,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6);\
@@ -3405,7 +3409,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6);\
@@ -3570,7 +3574,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7);\
@@ -3722,7 +3726,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7);\
@@ -3887,7 +3891,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8);\
@@ -4039,7 +4043,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8);\
@@ -4204,7 +4208,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8, ATYPE_9 arg_9);\
@@ -4356,7 +4360,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8, ATYPE_9 arg_9);\
@@ -4521,7 +4525,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 RTYPE NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8, ATYPE_9 arg_9, ATYPE_10 arg_10);\
@@ -4673,7 +4677,7 @@ typedef struct _TD_##NAME {                                                     
 } TD_##NAME;                                                                          \
                                                                                       \
 static_assert(sizeof(TD_##NAME) <= sizeof(Task), "TD_" #NAME " is too large to fit in the Task struct!");\
-static_assert(offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
+static_assert(alignof(TD_##NAME) <= alignof(Task) && offsetof(TD_##NAME, d) == offsetof(Task, d), "TD_" #NAME " needs a larger alignment than the Task struct has!");\
                                                                                       \
 void NAME##_WRAP(WorkerP *, Task *, Task *);                                          \
 void NAME##_CALL(WorkerP *, Task * , ATYPE_1 arg_1, ATYPE_2 arg_2, ATYPE_3 arg_3, ATYPE_4 arg_4, ATYPE_5 arg_5, ATYPE_6 arg_6, ATYPE_7 arg_7, ATYPE_8 arg_8, ATYPE_9 arg_9, ATYPE_10 arg_10);\
