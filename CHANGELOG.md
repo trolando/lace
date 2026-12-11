@@ -2,6 +2,17 @@
 
 All notable changes to Lace will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- A task with a `long double` or another type that needs 16-byte alignment
+  was misaligned when called from outside Lace or with NEWFRAME or TOGETHER,
+  which put the task in an 8-byte aligned `lace_task` on the stack; the
+  compiler may then use instructions that crash on a misaligned address. A
+  `lace_task` is now aligned to 16 bytes, and a task that needs more no
+  longer compiles (`test_align`).
+
 ## [2.9.0] - 2026-12-05
 
 ### Changed
