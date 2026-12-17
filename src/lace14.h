@@ -486,6 +486,7 @@ unsigned int lace_get_pu_count(void);
 
 /**
  * Start Lace with <n_workers> workers and a a task deque size of <dqsize> per worker.
+ * Returns once every worker is set up and looks for tasks.
  * If <n_workers> is set to 0, automatically detects available cores.
  * If <dqsize> is set to 0, uses a reasonable default value. At least 4 (a
  * smaller size is raised to 4) and at most 2^31 - 1,

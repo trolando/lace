@@ -1299,6 +1299,9 @@ static atomic_int lace_quits = 0;
  */
 static atomic_int is_running = 0; // also read by lace_is_running, from any thread
 
+/* Set by the first worker through the startup barrier; lace_start waits for it */
+static atomic_int lace_ready = 0;
+
 /**
  * lace_release_memory: each worker compares release_gen in its idle loop and
  * counts itself in release_done once it has released its memory.
@@ -3084,6 +3087,12 @@ lace_worker_thread(void* arg)
     // outnumber the CPUs.
     lace_barrier();
 
+    // The first worker through tells lace_start that all workers are ready
+    if (atomic_load_explicit(&lace_ready, memory_order_relaxed) == 0 &&
+        atomic_exchange_explicit(&lace_ready, 1, memory_order_release) == 0) {
+        lace_futex_wake_all(&lace_ready);
+    }
+
     // Run the steal loop
     WorkerP *__lace_worker = lace_get_worker();
     Task *__lace_dq_head = lace_get_head(__lace_worker);
@@ -3520,6 +3529,8 @@ lace_start(unsigned int _n_workers, size_t dequesize)
         exit(1);
     }
 
+    atomic_store_explicit(&lace_ready, 0, memory_order_relaxed);
+
     /* Spawn all workers */
     for (unsigned int i = 0; i < n_workers; i++) {
 #if !LACE_MSVC
@@ -3555,6 +3566,25 @@ lace_start(unsigned int _n_workers, size_t dequesize)
 #endif
 
 	atomic_store_explicit(&is_running, 1, memory_order_release);
+
+    /* Return once every worker is set up and through the startup barrier, so
+     * that the program's first task, and any clock it starts, does not wait
+     * for the workers to start. Spin briefly, as the barrier does, then sleep
+     * until the first worker through the barrier wakes us. */
+    uint64_t start = 0;
+    for (unsigned int spin = 1; atomic_load_explicit(&lace_ready, memory_order_acquire) == 0; spin++) {
+        lace_cpu_pause();
+        if ((spin & 63) != 0) continue;
+        const uint64_t now = lace_now_us();
+        if (spin == 64) {
+            start = now;
+        } else if (now - start >= LACE_BARRIER_SPIN_US) {
+            while (atomic_load_explicit(&lace_ready, memory_order_acquire) == 0) {
+                lace_futex_wait(&lace_ready, 0, -1);
+            }
+            break;
+        }
+    }
 }
 
 
