@@ -522,6 +522,9 @@ static worker_data **workers_memory = NULL;
 /* lace_start_external: the program brings the worker threads (1), or Lace creates them (0) */
 static int external_mode = 0;
 
+/* Set by the first worker through the startup barrier; lace_start waits for it */
+static atomic_int lace_ready = 0;
+
 /* lace_set_pinning (-1: LACE_PIN or the default) and lace_set_pin_cpus */
 static int pin_api_mode = -1;
 static int *pin_api_cpus = NULL;
@@ -2925,6 +2928,12 @@ lace_worker_enter(unsigned int worker)
     // every steal. The barrier backs off rather than spin, as on a busy machine
     // the threads may outnumber the CPUs.
     lace_barrier();
+
+    // The first worker through tells lace_start that all workers are ready
+    if (!external_mode && atomic_load_explicit(&lace_ready, memory_order_relaxed) == 0 &&
+        atomic_exchange_explicit(&lace_ready, 1, memory_order_release) == 0) {
+        lace_futex_wake_all(&lace_ready);
+    }
 }
 
 /**
@@ -3417,10 +3426,10 @@ lace_setup(unsigned int _n_workers, size_t dequesize, int external)
 /**
  * Start Lace and spawn worker threads.
  *
- * Allocates per-worker deques and launches @p n_workers threads.
- * Workers begin busy-waiting for tasks immediately. If LACE_BACKOFF
- * is enabled (the default), CPU usage drops to near zero after roughly
- * one second of inactivity.
+ * Allocates per-worker deques and launches @p n_workers threads, and
+ * returns once every worker is set up and looks for tasks (the workers
+ * create each other as a tree and meet at a startup barrier). With
+ * LACE_BACKOFF (the default), idle workers soon sleep.
  *
  * **Deque allocation.** Each worker's task deque is allocated as a
  * virtual memory mapping (mmap on Unix, VirtualAlloc on Windows).
@@ -3517,10 +3526,29 @@ lace_start(unsigned int _n_workers, size_t dequesize, size_t stacksize)
     }
 
     atomic_store_explicit(&is_running, 1, memory_order_release); // before the threads start, as they enter
+    atomic_store_explicit(&lace_ready, 0, memory_order_relaxed);
 
     /* Create worker 0; each worker creates the next two (lace_worker_thread) */
     lace_spawn_worker(0);
 
+    /* Return once every worker is set up and through the startup barrier, so
+     * that the program's first task, and any clock it starts, does not wait
+     * for the workers to start. Spin briefly, as the barrier does, then sleep
+     * until the first worker through the barrier wakes us. */
+    uint64_t start = 0;
+    for (unsigned int spin = 1; atomic_load_explicit(&lace_ready, memory_order_acquire) == 0; spin++) {
+        lace_cpu_pause();
+        if ((spin & 63) != 0) continue;
+        const uint64_t now = lace_now_us();
+        if (spin == 64) {
+            start = now;
+        } else if (now - start >= LACE_BARRIER_SPIN_US) {
+            while (atomic_load_explicit(&lace_ready, memory_order_acquire) == 0) {
+                lace_futex_wait(&lace_ready, 0, -1);
+            }
+            break;
+        }
+    }
 }
 
 /**

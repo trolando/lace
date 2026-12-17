@@ -344,8 +344,9 @@ typedef struct lace_task lace_task;
 /**
  * Start Lace and spawn worker threads.
  *
- * Allocates per-worker deques and launches @p n_workers threads.
- * Workers look for tasks immediately. With LACE_BACKOFF (the default),
+ * Allocates per-worker deques and launches @p n_workers threads, and
+ * returns once every worker is set up and looks for tasks. With
+ * LACE_BACKOFF (the default),
  * idle workers soon sleep, and an idle Lace uses almost no CPU;
  * lace_set_idle_mode() chooses how soon.
  *
