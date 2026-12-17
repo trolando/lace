@@ -2,6 +2,14 @@
 
 All notable changes to Lace will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `lace_start` returns once all workers are set up. It used to return after
+  creating their threads, while they still set up, so a program's first task,
+  and any clock started right after `lace_start`, waited for them.
+
 ## [1.13.1] - 2026-12-11
 
 ### Fixed
