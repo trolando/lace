@@ -1038,11 +1038,6 @@ typedef struct lace_worker_public {
     lace_task *dq;
     TailSplit ts;
     uint8_t allstolen;
-    /* While this worker leapfrogs: the thief of the task it waits for (the
-     * innermost wait), else NULL. Written on entering and leaving a leapfrog;
-     * read by leapfrogging workers whose own thief has nothing to steal. It
-     * shares the cache line that a steal attempt reads anyway. */
-    _Atomic(struct lace_worker_public*) waiting_on;
 
     LACE_ALIGN(LACE_PADDING_TARGET) uint8_t movesplit;
 } lace_worker_public;

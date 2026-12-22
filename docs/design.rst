@@ -89,10 +89,14 @@ is the only thread that accesses its private deque region.
 **SYNC (slow path / leapfrog).** When a task has been stolen, the
 owner enters leapfrog mode: it follows the thief pointer and
 attempts to steal work from the thief's deque, recursively. When the
-thief has nothing to steal, the owner publishes the thief in its own
-``waiting_on`` field and steals from the worker that the thief waits
-for, down the chain (at most ``LACE_LEAP_HOPS``, 4): all of these work on
-parts of the awaited task (transitive leapfrogging, as in Wool). A
+thief has nothing to steal, the owner tries the workers that stole parts
+of the awaited task from the thief, and then those that stole from them,
+at most ``LACE_LEAP_HOPS`` (4) steps down. The stolen tasks in the deque of
+the thief lead the way: ``t->thief`` holds the id of the worker that stole
+``t`` and the index in that worker's deque where the tasks start that ``t``
+spawns. All of these workers run parts of the awaited task, also when
+the thief itself does not wait (the chain of waiting workers in Wool,
+transitive leapfrogging, is one path in this tree). A
 waiting worker never steals unrelated tasks: such a task would keep
 the join blocked under it until it finishes, which delayed the next
 phase of phased algorithms (cholesky took twice as long). The owner
