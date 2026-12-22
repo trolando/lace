@@ -2,7 +2,7 @@
 
 All notable changes to Lace will be documented in this file.
 
-## [2.10.0] - unreleased
+## [2.10.0] - 2026-12-22
 
 ### Changed
 
