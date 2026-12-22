@@ -461,6 +461,28 @@ static inline void lace_cpu_yield(void)
 #endif
 
 /**
+ * On macOS a thread can still be running on its stack, in _pthread_terminate,
+ * when pthread_join returns. lace_stop unmaps the stacks of the workers, so it
+ * first waits until the kernel has ended each thread. A worker takes a
+ * reference to its own port, so that no other thread gets the same name.
+ */
+#if defined(__APPLE__)
+    static mach_port_t *thread_ports = NULL;
+
+static void
+lace_wait_thread_end(mach_port_t port)
+{
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    while (thread_info(port, THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
+        lace_sleep_us(10);
+        count = THREAD_BASIC_INFO_COUNT;
+    }
+    (void)mach_port_deallocate(mach_task_self(), port);
+}
+#endif
+
+/**
  * Worker thread program stacks
  */
 #if !defined(_WIN32) && !defined(__FreeBSD__)
@@ -3052,6 +3074,9 @@ static void*
 lace_worker_thread(void* arg)
 {
     const unsigned int worker = (unsigned int)(size_t)arg;
+#if defined(__APPLE__)
+    thread_ports[worker] = mach_thread_self(); // a reference, for lace_stop
+#endif
     if (2 * worker + 1 < n_workers) lace_spawn_worker(2 * worker + 1);
     if (2 * worker + 2 < n_workers) lace_spawn_worker(2 * worker + 2);
     lace_worker_enter(worker);
@@ -3523,6 +3548,13 @@ lace_start(unsigned int _n_workers, size_t dequesize, size_t stacksize)
         fprintf(stderr, "Lace error: unable to allocate the thread handles!\n");
         exit(1);
     }
+#if defined(__APPLE__)
+    thread_ports = (mach_port_t*)malloc(n_workers * sizeof(*thread_ports));
+    if (thread_ports == NULL) {
+        fprintf(stderr, "Lace error: unable to allocate the thread ports!\n");
+        exit(1);
+    }
+#endif
 
     atomic_store_explicit(&is_running, 1, memory_order_release); // before the threads start, as they enter
     atomic_store_explicit(&lace_ready, 0, memory_order_relaxed);
@@ -3806,6 +3838,9 @@ void lace_stop(void)
         for (unsigned int i = 0; i < n_workers; i++) {
 #if !LACE_MSVC
             pthread_join(handles[i], NULL);
+#if defined(__APPLE__)
+            lace_wait_thread_end(thread_ports[i]);
+#endif
 #else
             WaitForSingleObject(handles[i], INFINITE);
             CloseHandle(handles[i]);
@@ -3813,6 +3848,10 @@ void lace_stop(void)
         }
         free(handles);
         handles = NULL;
+#if defined(__APPLE__)
+        free(thread_ports);
+        thread_ports = NULL;
+#endif
     }
 
 #if LACE_COUNT_EVENTS
