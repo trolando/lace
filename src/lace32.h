@@ -951,7 +951,7 @@ typedef enum {
     CTR_steal_busy,  /* Number of steal busies */
     CTR_leap_busy,   /* Number of leap busies */
     CTR_leap_strays, /* Leaps that stole a task unrelated to the awaited one */
-    CTR_leap_trans,  /* Successful leaps from a worker that the thief waits for */
+    CTR_leap_trans,  /* Successful leaps from another worker than the thief */
 #endif
 #ifdef LACE_COUNT_SPLITS
     CTR_split_grow,  /* Number of split right */

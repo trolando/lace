@@ -176,14 +176,22 @@ sockets (cholesky: 349k instead of 60k steals, 7x the remote cache traffic).
 Random leaps only while no worker is idle did not help (1.075-1.098).
 
 **Transitive leaps.** Without random leaps, uts T3L (a tree with long
-sequential chains) waited at joins 18% of the time. With transitive leaps, a
-waiting worker whose thief has nothing to steal steals from the worker that
-the thief waits for, down the chain. Each worker publishes whom it waits for
-in a cache line that a steal attempt reads anyway, and only after a first
-failed attempt (most waits end before that). Without transitive leaps uts T3L
-takes 1.22-1.26 times as long on all three machines. How far the chain is
-followed (1, 4 or 16 hops) and whether the target is published at once made
-no difference; the design uses 4 hops and publishes lazily.
+sequential chains) waited at joins 18% of the time. With transitive leaps
+(Lace 2.5.0), a waiting worker whose thief has nothing to steal steals from the
+worker that the thief waits for, down the chain. Without them uts T3L takes
+1.22-1.26 times as long on all three machines. How far the chain is followed
+(1, 4 or 16 hops) made no difference; the design uses 4 hops.
+
+**Leaps down the tree of stolen tasks.** The chain of waiting workers misses
+work: it ends at a thief that runs its task and shares nothing, although other
+workers may have stolen parts of that task and have work to share. Since Lace
+2.10.0 a waiting worker follows the stolen tasks in the deque of the thief
+instead, to the workers that took them, and on from there. All of these run
+parts of the awaited task, so the join is not delayed. A burst of tasks spawned
+by a worker while all others wait at joins takes 0.39-0.49 of the time (24 and
+48 workers on an EPYC 9354P). In mCRL2 (six workloads, 24 and 48 workers, Lace
+1.x) the wall time is 0.955 and the CPU time 0.929 of that with the chain; the
+largest gain is 20% on one workload, and none is slower by more than 0.5%.
 
 
 Steal storms
