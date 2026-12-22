@@ -43,7 +43,7 @@
 /*
  * Constants of the leapfrogging and idle policies.
  */
-#ifndef LACE_LEAP_HOPS /* How far a leapfrogging worker follows the chain of workers that wait for each other */
+#ifndef LACE_LEAP_HOPS /* How far a leapfrogging worker follows the workers that run parts of the awaited task */
 #define LACE_LEAP_HOPS 4
 #endif
 
@@ -2038,7 +2038,6 @@ lace_init_worker(unsigned int worker)
     atomic_store_explicit(&wt->ts.v, 0, memory_order_relaxed);
     wt->allstolen = 0;
     wt->movesplit = 0;
-    atomic_store_explicit(&wt->waiting_on, NULL, memory_order_relaxed);
 
     // Initialize private worker data
     w->_public = wt;
@@ -2304,6 +2303,38 @@ lace_steal_external(WorkerP* self, Task* head)
 }
 
 /**
+ * The thief word of a stolen task says who stole it, and where in the deque
+ * of the thief the tasks start that it spawns (lace_leap_next). Half of the
+ * word each. The low half is the worker id + 3, so the word is never
+ * THIEF_EMPTY, THIEF_TASK or THIEF_COMPLETED: a program only tests it for
+ * stolen (> 1) and completed (2). A start that does not fit (32-bit
+ * platforms) is LACE_START_UNKNOWN.
+ */
+#define LACE_THIEF_BITS (sizeof(uintptr_t) * 4)
+#define LACE_START_UNKNOWN ((size_t)(UINTPTR_MAX >> LACE_THIEF_BITS))
+
+static inline Worker*
+lace_thief_word(unsigned int worker, size_t start)
+{
+    if (start > LACE_START_UNKNOWN) start = LACE_START_UNKNOWN;
+    return (Worker*)(((uintptr_t)start << LACE_THIEF_BITS) | ((uintptr_t)worker + 3));
+}
+
+static inline size_t
+lace_thief_start(Worker *word)
+{
+    return (size_t)((uintptr_t)word >> LACE_THIEF_BITS);
+}
+
+/* NULL if the task is not stolen, or completed already */
+static inline Worker*
+lace_thief_worker(Worker *word)
+{
+    const size_t id = (size_t)((uintptr_t)word & LACE_START_UNKNOWN);
+    return id >= 3 ? workers[id - 3] : NULL;
+}
+
+/**
  * Steal a task from the victim and run it. Returns LACE_STOLEN, or
  * LACE_STOLEN_LAST if it was the last shared task of the victim; LACE_BUSY
  * if another thief won the race; LACE_NOWORK if there was nothing to steal.
@@ -2338,7 +2369,7 @@ lace_steal(WorkerP *self, Task *__dq_head, Worker *victim)
                     self->leap_task = NULL;
                 }
 #endif
-                atomic_store_explicit(&t->thief, self->_public, memory_order_relaxed);
+                atomic_store_explicit(&t->thief, lace_thief_word(self->worker, (size_t)(__dq_head - self->dq)), memory_order_relaxed);
                 const uint64_t stolen_at = lace_now_ns();
                 int woke = 0;
                 /* A steal from the steal loop (the thief is idle): wake a
@@ -2393,6 +2424,30 @@ lace_steal(WorkerP *self, Task *__dq_head, Worker *victim)
 }
 
 /**
+ * One step down the tree of workers that run parts of an awaited task. The
+ * tasks that victim spawned for it start at index *start in its deque. Those
+ * below the tail are stolen, and the thief word of each says who took it and
+ * where that part starts. Choose the newest (the task that the victim waits
+ * for, if it waits) or a random one. NULL if there is none.
+ *
+ * It is a hint: a slot may be reused meanwhile. Then the leap can hit an
+ * unrelated task, as when a worker just stopped waiting.
+ */
+static Worker*
+lace_leap_next(WorkerP *worker, Worker *victim, size_t *start, int newest)
+{
+    const size_t tail = atomic_load_explicit(&victim->ts.ts.tail, memory_order_relaxed);
+    if (*start >= tail || *start == LACE_START_UNKNOWN) return NULL;
+    size_t i = tail - 1;
+    if (!newest) i = *start + (size_t)(((lace_rng(worker) >> 32) * (uint64_t)(tail - *start)) >> 32);
+    Worker *const word = atomic_load_explicit(&victim->dq[i].thief, memory_order_relaxed);
+    Worker *const next = lace_thief_worker(word);
+    if (next == NULL || next == worker->_public) return NULL;
+    *start = lace_thief_start(word);
+    return next;
+}
+
+/**
  * Wait for the stolen task at __lace_dq_head (see lace.h). While its thief
  * has not completed it, steal from the thief, or from the workers that the
  * thief waits for.
@@ -2422,19 +2477,16 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
         /* PRE-LEAP: increase head again */
         __lace_dq_head += 1;
 
-        /* Publish whom we wait for, so that workers waiting for us can steal
-         * from our thief too; a nested leapfrog restores the outer value.
-         * Only once the thief had nothing to steal: most waits end before
-         * that, and the store costs the thieves that read this cache line a
-         * miss. */
-        Worker *outer_wait = atomic_load_explicit(&__lace_worker->_public->waiting_on, memory_order_relaxed);
-        int published = 0;
-        /* The worker to steal from: the thief, or a worker down the chain of
-         * workers that wait for each other, starting at the thief. They all
-         * work on parts of the awaited task (bar a race with a worker that
-         * just stopped waiting), so stealing from them cannot delay the join. */
-        Worker *victim = thief;
+        /* The worker to steal from: the thief, or a worker that runs a part of
+         * the awaited task, down the tree of stolen tasks that starts at the
+         * thief. So stealing from them cannot delay the join (bar a race, see
+         * lace_leap_next). Passes take the newest and a random branch in turn:
+         * the first is the way to the work if everyone waits, the second finds
+         * the other parts. */
+        Worker *victim = lace_thief_worker(thief);
+        size_t start = lace_thief_start(thief);
         int hops = 0;
+        int newest = 1;
 
         /* Now leapfrog */
         while (thief != THIEF_COMPLETED) {
@@ -2447,20 +2499,15 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
             __lace_worker->leap_task = NULL;
 #endif
             if (res == LACE_NOWORK) {
-                if (!published) {
-                    atomic_store_explicit(&__lace_worker->_public->waiting_on, thief, memory_order_relaxed);
-                    published = 1;
-                }
-                /* Next time, try the worker that this victim waits for. One
-                 * load from the line the steal attempt just read. */
-                Worker *next = hops < LACE_LEAP_HOPS ?
-                    atomic_load_explicit(&victim->waiting_on, memory_order_relaxed) : NULL;
-                if ((uintptr_t)next > (uintptr_t)THIEF_COMPLETED && next != __lace_worker->_public) {
+                Worker *next = hops < LACE_LEAP_HOPS ? lace_leap_next(__lace_worker, victim, &start, newest) : NULL;
+                if (next != NULL) {
                     victim = next;
                     hops++;
                 } else {
-                    victim = thief;
+                    victim = lace_thief_worker(thief);
+                    start = lace_thief_start(thief);
                     hops = 0;
+                    newest = !newest;
                 }
                 YIELD_NEWFRAME();
             } else if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
@@ -2472,7 +2519,6 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
             atomic_thread_fence(memory_order_acquire); // no LoadLoad or LoadStore reordering
             thief = atomic_load_explicit(&t->thief, memory_order_relaxed);
         }
-        if (published) atomic_store_explicit(&__lace_worker->_public->waiting_on, outer_wait, memory_order_relaxed);
 
         /* POST-LEAP: really pop the finished task */
         atomic_thread_fence(memory_order_acquire);

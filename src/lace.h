@@ -1029,14 +1029,9 @@ static_assert(sizeof(TailSplitNA) == 8, "TailSplit size should be 8 bytes");
 typedef struct _Worker {
     Task *dq;
     TailSplit ts;
-    /* While this worker leapfrogs: the thief of the task it waits for (the
-     * innermost wait), else NULL. Written on entering and leaving a leapfrog;
-     * read by leapfrogging workers whose own thief has nothing to steal. It
-     * shares the cache line that a steal attempt reads anyway. */
-    _Atomic(struct _Worker*) waiting_on;
     uint8_t allstolen;
 
-    char pad1[PAD(2*P_SZ+sizeof(TailSplit)+1, LACE_PADDING_TARGET)];
+    char pad1[PAD(P_SZ+sizeof(TailSplit)+1, LACE_PADDING_TARGET)];
 
     uint8_t movesplit;
 } Worker;
