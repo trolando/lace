@@ -2,6 +2,22 @@
 
 All notable changes to Lace will be documented in this file.
 
+## [2.10.0] - unreleased
+
+### Changed
+
+- A worker that waits at a `SYNC` for a stolen task finds more work to help
+  with. If the thief had nothing to share, it only tried the worker that the
+  thief itself waited for, and so on. Now it tries every worker that stole a
+  part of the awaited task, also while the thief is busy. Programs in which
+  many workers wait for each other take less time and less CPU time.
+  Programs need no change (`test_stolen_task`).
+
+### Fixed
+
+- macOS: `lace_stop` could free the stack of a worker thread that had not
+  completely ended, which crashed the program.
+
 ## [2.9.2] - 2026-12-17
 
 ### Changed
