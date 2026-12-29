@@ -47,6 +47,18 @@
 #define LACE_LEAP_HOPS 4
 #endif
 
+#ifndef LACE_JOIN_NAP_US /* A worker that waits long at a join naps between its looks for work, at most this long (0: never; balanced and energy idle mode) */
+#define LACE_JOIN_NAP_US 100
+#endif
+
+#ifndef LACE_JOIN_NAP_AFTER_US /* It starts to nap after waiting this long without a successful leap */
+#define LACE_JOIN_NAP_AFTER_US 1000
+#endif
+
+#ifndef LACE_JOIN_NAP_DIV /* Each nap lasts the wait so far divided by this */
+#define LACE_JOIN_NAP_DIV 100
+#endif
+
 #ifndef LACE_IDLE_SENTINELS /* Idle workers kept awake (napping) while some worker runs a task (balanced idle mode) */
 #define LACE_IDLE_SENTINELS 2
 #endif
@@ -1483,6 +1495,12 @@ static int64_t idle_start_ns = (int64_t)LACE_IDLE_SPIN_US * 1000;          // th
 static int64_t idle_cap_ns = (int64_t)LACE_IDLE_BALANCE_CAP_US * 1000;     // the balance stays within plus and minus this
 static unsigned int idle_sentinels = LACE_IDLE_SENTINELS;                  // idle workers kept awake while some worker runs a task
 static uint64_t idle_shallow_us = LACE_IDLE_SHALLOW_US;                    // short naps for this long after a worker ran a task
+#if LACE_BACKOFF
+#define LACE_JOIN_NAPS LACE_JOIN_NAP_US
+#else
+#define LACE_JOIN_NAPS 0
+#endif
+static int64_t idle_join_nap_us = LACE_JOIN_NAPS;                          // naps in long joins, at most this long (0: never)
 static int64_t idle_crowd = LACE_SEARCH_CROWD;                             // the price of search, a percentage (0: always 1)
 
 static void
@@ -1513,6 +1531,7 @@ lace_setup_idle_mode(void)
         idle_sentinels = 1;
         idle_shallow_us = 0;
         idle_crowd = LACE_SEARCH_CROWD;
+        idle_join_nap_us = LACE_JOIN_NAPS;
     } else if (mode == LACE_IDLE_PERFORMANCE) {
         /* Search through gaps of up to 10 ms, and work earns much more */
         idle_alpha = 64;
@@ -1520,6 +1539,7 @@ lace_setup_idle_mode(void)
         idle_sentinels = 2;
         idle_shallow_us = 20000;
         idle_crowd = 0;
+        idle_join_nap_us = 0;
     } else {
         idle_alpha = LACE_IDLE_BALANCE_ALPHA;
         idle_start_ns = (int64_t)LACE_IDLE_SPIN_US * 1000;
@@ -1527,6 +1547,7 @@ lace_setup_idle_mode(void)
         idle_sentinels = LACE_IDLE_SENTINELS;
         idle_shallow_us = LACE_IDLE_SHALLOW_US;
         idle_crowd = LACE_SEARCH_CROWD;
+        idle_join_nap_us = LACE_JOIN_NAPS;
     }
 }
 
@@ -2452,8 +2473,8 @@ lace_thief_worker(Worker *word)
  * if another thief won the race; LACE_NOWORK if there was nothing to steal.
  * Then it asks the victim to share more, once or (standing) until its next
  * SYNC. A worker asks for the latter only if it searches and its last steal
- * was worthwhile: a standing request makes the victim share all the tasks it
- * spawns, also tiny ones.
+ * was worthwhile, or if it naps at a join: a standing request makes the
+ * victim share all the tasks it spawns, also tiny ones.
  */
 LACE_NO_SANITIZE_THREAD
 static LACE_NOINLINE Worker*
@@ -2604,13 +2625,22 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
         int hops = 0;
         int newest = 1;
 
+        /* A long wait: after LACE_JOIN_NAP_AFTER_US without a leap, nap between
+         * the passes, for a fixed share of the wait so far. So a worker looks
+         * often while new work may come soon, and costs almost nothing in a
+         * wait of milliseconds, where spinning would slow down the busy thread
+         * on the same core. */
+        int napping = 0;
+        unsigned int passes = 0;  // without a leap; until it naps, it looks at the clock every 64 passes
+        uint64_t quiet_since = 0; // when it first did
+
         /* Now leapfrog */
         while (thief != THIEF_COMPLETED) {
             PR_COUNTSTEALS(__lace_worker, CTR_leap_tries);
 #if LACE_COUNT_STEALS
             __lace_worker->leap_task = t;
 #endif
-            Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim, 0);
+            Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim, napping);
 #if LACE_COUNT_STEALS
             __lace_worker->leap_task = NULL;
 #endif
@@ -2626,7 +2656,20 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
                     newest = !newest;
                 }
                 YIELD_NEWFRAME();
+                if (hops == 0 && idle_join_nap_us > 0 && (napping || (++passes & 63) == 0)) {
+                    const uint64_t now = lace_now_ns();
+                    if (quiet_since == 0) quiet_since = now;
+                    const int64_t quiet_us = (int64_t)((now - quiet_since) / 1000);
+                    napping = quiet_us >= LACE_JOIN_NAP_AFTER_US;
+                    if (napping) {
+                        const int64_t us = quiet_us / LACE_JOIN_NAP_DIV;
+                        lace_sleep_us(us < idle_join_nap_us ? us : idle_join_nap_us);
+                    }
+                }
             } else if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
+                napping = 0;
+                passes = 0;
+                quiet_since = 0;
                 PR_COUNTSTEALS(__lace_worker, CTR_leaps);
                 if (hops > 0) { PR_COUNTSTEALS(__lace_worker, CTR_leap_trans); }
             } else if (res == LACE_BUSY) {
