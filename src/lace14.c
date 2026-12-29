@@ -91,6 +91,14 @@
 #define LACE_IDLE_BALANCE_CAP_US 1000
 #endif
 
+#ifndef LACE_SEARCH_CROWD /* Search costs this percentage of the number of searching workers per working worker, at least 1 (balanced and energy idle mode) */
+#define LACE_SEARCH_CROWD 50
+#endif
+
+#ifndef LACE_SEARCH_WINDOW /* LACE_SEARCH_CROWD: how many random victims the moving averages look back */
+#define LACE_SEARCH_WINDOW 1024
+#endif
+
 #ifndef LACE_IDLE_SPIN_YIELD_US /* A searching worker yields the CPU this often */
 #define LACE_IDLE_SPIN_YIELD_US 5
 #endif
@@ -1455,7 +1463,7 @@ lace_wake_all_sleepers(void)
  * balance is positive, then it becomes a sentinel or sleeps on its futex word.
  * The balance is the worker's, kept across nested steal loops, and conserved:
  * every ns of a steal loop is either spent (search: steal attempts, crumbs,
- * pauses, yields), or earned (a worthwhile stolen task, see
+ * pauses, yields, times its price, see lace_crowd_sample), or earned (a worthwhile stolen task, see
  * LACE_IDLE_STEAL_MIN_X, or an external task earns idle_alpha times its
  * useful time, once), or left out (sleep, sentinel duty, and interrupts,
  * which a NEWFRAME's own steal loop accounts for). A task's useful time is its
@@ -1475,6 +1483,7 @@ static int64_t idle_start_ns = (int64_t)LACE_IDLE_SPIN_US * 1000;          // th
 static int64_t idle_cap_ns = (int64_t)LACE_IDLE_BALANCE_CAP_US * 1000;     // the balance stays within plus and minus this
 static unsigned int idle_sentinels = LACE_IDLE_SENTINELS;                  // idle workers kept awake while some worker runs a task
 static uint64_t idle_shallow_us = LACE_IDLE_SHALLOW_US;                    // short naps for this long after a worker ran a task
+static int64_t idle_crowd = LACE_SEARCH_CROWD;                             // the price of search, a percentage (0: always 1)
 
 static void
 lace_setup_idle_mode(void)
@@ -1503,18 +1512,21 @@ lace_setup_idle_mode(void)
         idle_start_ns = us < LACE_IDLE_SPIN_US ? us * 1000 : (int64_t)LACE_IDLE_SPIN_US * 1000;
         idle_sentinels = 1;
         idle_shallow_us = 0;
+        idle_crowd = LACE_SEARCH_CROWD;
     } else if (mode == LACE_IDLE_PERFORMANCE) {
         /* Search through gaps of up to 10 ms, and work earns much more */
         idle_alpha = 64;
         idle_start_ns = idle_cap_ns = (int64_t)10000 * 1000;
         idle_sentinels = 2;
         idle_shallow_us = 20000;
+        idle_crowd = 0;
     } else {
         idle_alpha = LACE_IDLE_BALANCE_ALPHA;
         idle_start_ns = (int64_t)LACE_IDLE_SPIN_US * 1000;
         idle_cap_ns = (int64_t)LACE_IDLE_BALANCE_CAP_US * 1000;
         idle_sentinels = LACE_IDLE_SENTINELS;
         idle_shallow_us = LACE_IDLE_SHALLOW_US;
+        idle_crowd = LACE_SEARCH_CROWD;
     }
 }
 
@@ -1544,13 +1556,46 @@ lace_bal_mark_now(void)
     return m;
 }
 
+/* The price of search: how many ns of balance a ns of search costs, in
+ * sixteenths. The more workers search for the work of the few that have some,
+ * the less each of them finds, and the more they disturb: so the price is
+ * LACE_SEARCH_CROWD percent of the number of searching workers per working
+ * worker, and at least 1. There is no shared counter of either: every worker
+ * estimates both from the random victims that it tries, as moving averages
+ * over the last LACE_SEARCH_WINDOW ones (fractions of 2^20; the other workers
+ * sleep). */
+static LACE_TLS int32_t lace_crowd_searching = 0;
+static LACE_TLS int32_t lace_crowd_working = 1 << 20;
+static LACE_TLS int32_t lace_search_price = 16;
+
+static void
+lace_crowd_reset(void)
+{
+    lace_crowd_searching = 0;
+    lace_crowd_working = 1 << 20;
+    lace_search_price = 16;
+}
+
+static inline void
+lace_crowd_sample(unsigned int victim)
+{
+    const int idle = atomic_load_explicit(&idle_flags[victim].idle, memory_order_relaxed) != 0;
+    const int asleep = atomic_load_explicit(&idle_flags[victim].sleep, memory_order_relaxed) != 0;
+    lace_crowd_searching += ((idle && !asleep ? 1 << 20 : 0) - lace_crowd_searching) / LACE_SEARCH_WINDOW;
+    lace_crowd_working += ((idle ? 0 : 1 << 20) - lace_crowd_working) / LACE_SEARCH_WINDOW;
+    const int64_t most = 16 * (int64_t)n_workers;
+    const int64_t price = 16 * idle_crowd * lace_crowd_searching / 100 /
+                          (lace_crowd_working > 4096 ? lace_crowd_working : 4096);
+    lace_search_price = (int32_t)(price < 16 ? 16 : price > most ? most : price);
+}
+
 /* Spend the search from *clock to now, less task_ns of a task run in it */
 static inline void
 lace_bal_spend(uint64_t *clock, uint64_t now, uint64_t task_ns)
 {
     const uint64_t el = now - *clock;
     *clock = now;
-    lace_bal_ns -= (int64_t)(el > task_ns ? el - task_ns : 0);
+    lace_bal_ns -= (int64_t)(el > task_ns ? el - task_ns : 0) * lace_search_price / 16;
     if (lace_bal_ns < -idle_cap_ns) lace_bal_ns = -idle_cap_ns;
 }
 
@@ -2079,6 +2124,7 @@ lace_init_worker(unsigned int worker)
 
     // Each run starts at release generation 0 (lace_start resets release_gen)
     lace_release_seen = 0;
+    lace_crowd_reset();
 
     // Set pointers
     Worker *wt = workers[worker] = &workers_memory[worker]->worker_public;
@@ -2899,6 +2945,7 @@ lace_steal_loop_body(WorkerP *__lace_worker, Task *__lace_dq_head, atomic_int *q
                 victim = workers + last_victim;
             } else {
                 victim = workers + lace_random_victim(__lace_worker, worker_id, n);
+                if (idle_crowd > 0) lace_crowd_sample((unsigned int)(victim - workers));
             }
 
             PR_COUNTSTEALS(__lace_worker, CTR_steal_tries);
