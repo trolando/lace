@@ -2,6 +2,21 @@
 
 All notable changes to Lace will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Idle workers use less CPU time when many of them look for the work of a few:
+  the more workers search, the sooner they sleep. A thief wakes other workers
+  only for tasks that the searching workers cannot take already.
+- A worker that waits long (1 ms) at a `SYNC` for a stolen task naps between
+  its looks for work, instead of spinning. In the performance idle mode it
+  still spins (`test_join_nap`).
+- Bursts of tasks, and programs with a few large tasks, get more workers to
+  work sooner: a worker that looks for work can ask another one to share all
+  the tasks that it spawns until its next `SYNC`, instead of only the next one
+  (`test_request`).
+
 ## [1.14.0] - 2026-12-22
 
 ### Changed
