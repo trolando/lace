@@ -76,6 +76,10 @@
 #define LACE_IDLE_STEAL_MIN_NS 500
 #endif
 
+#ifndef LACE_WAKE_LOOKS /* A thief that wakes sleepers looks at up to this many workers to see how many search already */
+#define LACE_WAKE_LOOKS 32
+#endif
+
 #ifndef LACE_IDLE_SPIN_US /* The search balance of a worker that has not worked yet (balanced idle mode) */
 #define LACE_IDLE_SPIN_US 250
 #endif
@@ -1446,6 +1450,33 @@ lace_wake_sleepers(int n)
     }
 #endif
     for (unsigned int i = 0; i < nw && n > 0; i++) n -= lace_wake_sleeper(i);
+}
+
+/* How many of n tasks are left when the workers that search already (other than
+ * w; not asleep, no sentinels) take theirs? Only those need more workers.
+ * Every waker asks this, so it must not read the flags of all workers of a
+ * large machine: it stops when enough workers search, and looks at no more
+ * than LACE_WAKE_LOOKS of them, evenly spread from a random one, and scales up
+ * what it sees. */
+static int
+lace_tasks_uncovered(lace_worker *w, int n)
+{
+    const unsigned int nw = n_workers, others = nw - 1;
+    if (others == 0) return n;
+    const unsigned int looks = others < LACE_WAKE_LOOKS ? others : LACE_WAKE_LOOKS;
+    const uint64_t sentinels = atomic_load_explicit(&n_sentinels, memory_order_relaxed);
+    const uint64_t enough = ((uint64_t)n + sentinels) * looks; // for found * others
+    const unsigned int first = (unsigned int)(((lace_rng(w) >> 32) * others) >> 32);
+    uint64_t found = 0;
+    for (unsigned int k = 0; k < looks && found * others < enough; k++) {
+        unsigned int i = (unsigned int)w->worker + 1U + (first + (unsigned int)((uint64_t)k * others / looks)) % others;
+        if (i >= nw) i -= nw;
+        if (atomic_load_explicit(&idle_flags[i].idle, memory_order_relaxed) &&
+            !atomic_load_explicit(&idle_flags[i].sleep, memory_order_relaxed)) found++;
+    }
+    const uint64_t searching = found * others / looks;
+    if (searching <= sentinels) return n;
+    return searching >= (uint64_t)n + sentinels ? 0 : n - (int)(searching - sentinels);
 }
 
 /* Wake every sleeping worker (NEWFRAME, TOGETHER, lace_release_memory, lace_stop) */
@@ -4322,12 +4353,15 @@ lace_steal(lace_worker *self, lace_worker_public *victim)
                     atomic_load_explicit(&idle_flags[self->worker].idle, memory_order_relaxed) &&
                     atomic_load_explicit(&n_sleeping, memory_order_relaxed) > 0) {
                     woke = 1;
-                    /* As many as the victim has tasks left (at most the
-                     * sleepers): a large region gets all workers in one round
-                     * of wake-ups instead of a chain of them. */
+                    /* As many as the victim has tasks left for (at most the
+                     * sleepers), after the workers that search already took
+                     * theirs: a large region gets all workers in one round of
+                     * wake-ups instead of a chain of them, and a small one
+                     * no more than it needs. */
                     int left = (int)(ts_new.ts.split - ts_new.ts.tail);
                     if (left < 1) left = 1;
                     int sl = atomic_load_explicit(&n_sleeping, memory_order_relaxed);
+                    left = lace_tasks_uncovered(self, left);
                     lace_wake_sleepers(left < sl ? left : sl);
                 }
                 lace_set_idle(self, 0);
