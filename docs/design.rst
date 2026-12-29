@@ -19,7 +19,13 @@ and a *shared* region (between tail and split). Only tasks in the
 shared region are visible to thieves. The split point is adjusted
 lazily via a ``movesplit`` flag: when a thief finds no stealable
 tasks, it sets ``movesplit`` on the victim, and the victim moves
-the split on its next SPAWN.
+the split on its next SPAWN or SYNC. A searching worker whose previous
+steal was worthwhile leaves a request that *stands*: the victim shares
+more at every SPAWN until its next SYNC. So a worker that goes down to a
+long leaf leaves the tasks on its path to the thieves. A worker that naps
+at a join (see below) does the same, so that there is work when it wakes.
+A worker that waits shortly at a join asks for one time only: if all of
+them asked for more, programs with tiny tasks would share too many.
 
 Keeping new tasks private is what makes SPAWN and SYNC cheap: publishing
 every task at once makes fib about three times slower. The price is paid by
@@ -206,18 +212,31 @@ worker that finds only crumbs soon stops. Sleeping and sentinel duty
 cost nothing. Waiting at a ``SYNC`` whose task was stolen (leapfrogging)
 is outside the balance: the waiting worker keeps helping its thief.
 
+**The price of search.** The more workers search for the work of a few, the
+less each of them finds, and the more they disturb those few. So a
+nanosecond of search costs more than a nanosecond of balance then:
+``LACE_SEARCH_CROWD`` (50) percent of the number of searching workers per
+working worker, and at least one. With 30 searching and 10 working workers
+the price is 1.5; as long as at most twice as many search as work, it is 1.
+There is no shared counter of either: a worker looks at the flags of each
+random victim that it tries, which tell whether that worker searches,
+works or sleeps, and keeps moving averages over the last
+``LACE_SEARCH_WINDOW`` (1024) of them.
+
 The idle mode (``lace_set_idle_mode``, or ``LACE_IDLE`` in the
 environment) sets the constants at ``lace_start``, with P the
 number of workers:
 
-=============== ============== ============================== ===== ========= ============
-Mode            Start          Cap                            alpha Sentinels Short naps
-=============== ============== ============================== ===== ========= ============
-balanced        250 µs         1 ms                           8     2         20 ms
-energy          min(250 µs,    min(1 ms, 16 µs × (P-1))       4     1         none
+=============== ============== ============================== ===== ========= ============ ======= ===========
+Mode            Start          Cap                            alpha Sentinels Short naps   Price   Naps at
+                                                                                                   joins
+=============== ============== ============================== ===== ========= ============ ======= ===========
+balanced        250 µs         1 ms                           8     2         20 ms        yes     yes
+energy          min(250 µs,    min(1 ms, 16 µs × (P-1))       4     1         none         yes     yes
                 cap)
-performance     10 ms          10 ms                          64    2         20 ms
-=============== ============== ============================== ===== ========= ============
+performance     10 ms          10 ms                          64    2         20 ms        always  no
+                                                                                           1
+=============== ============== ============================== ===== ========= ============ ======= ===========
 
 No PAUSE-only stage precedes the yields: on modern out-of-order CPUs,
 PAUSE instructions provide insufficient throttling and the core
@@ -269,6 +288,15 @@ next region starts fast. After a timeout the worker probes once and goes
 back to sleep if there is nothing; a timeout does not refill its search
 balance.
 
+**Naps at joins.** A worker that waits at a ``SYNC`` spins at first: new
+work may come any moment. After ``LACE_JOIN_NAP_AFTER_US`` (1 ms) without a
+successful leap it naps between its passes over the workers that run parts
+of the awaited task, for a hundredth of the wait so far, at most
+``LACE_JOIN_NAP_US`` (100 µs). So a long wait costs a small fraction of a
+core, and does not slow down the busy thread on the same core. A nap also
+delays the end of the join, and the start of a new frame, by at most its
+length.
+
 **Wake signals.** Workers are woken from futex sleep by:
 
 1. ``lace_run_task``: wakes one worker when an external task is
@@ -279,10 +307,14 @@ balance.
 2. A steal from the steal loop, before the stolen task runs: if the
    victim still has stealable tasks and the thief's previous steal was
    worthwhile, the thief wakes as many sleepers as the victim has tasks
-   left, so a large region gets all workers in one round of wake-ups
-   instead of a chain of them; if no sentinel watches, it wakes at least
-   one, for the work that the stolen task will spawn (a region after a
-   long idle).
+   left for, after the workers that search already took theirs. So a
+   large region gets all workers in one round of wake-ups instead of a
+   chain of them, and a small one no more than it needs. If no sentinel
+   watches, it counts at least one task, for the work that the stolen
+   task will spawn (a region after a long idle). To see how many workers
+   search, the thief looks at ``LACE_WAKE_LOOKS`` (32) other workers at
+   most and scales up what it sees: with 192 workers, reading the flags of
+   all of them made waking itself slow.
 
 3. ``NEWFRAME`` and ``TOGETHER``, ``lace_release_memory`` and
    ``lace_stop``: wake all sleeping workers and napping sentinels.

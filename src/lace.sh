@@ -576,8 +576,8 @@ typedef enum lace_idle_mode {
  * (energy) against how fast work is picked up after a gap.
  *
  * An idle worker searches while its search balance lasts: searching spends
- * it, and work the worker finds earns it more. Then it sleeps until work
- * appears. While some worker runs a task, a few idle workers (sentinels)
+ * it, faster if many workers search for the work of few, and work the worker
+ * finds earns it more. Then it sleeps until work appears. While some worker runs a task, a few idle workers (sentinels)
  * stay awake at a small fraction of a core, to wake the others.
  *
  * - LACE_IDLE_BALANCED (the default): each microsecond of work earns 8 of
@@ -590,8 +590,12 @@ typedef enum lace_idle_mode {
  *   one sentinel; sleeping workers back off at once.
  * - LACE_IDLE_PERFORMANCE: the fastest response, for more CPU time while
  *   there is little work. Work earns 64 times its time, so workers search
- *   through gaps of up to 10 ms and their cores stay warm; two sentinels and
- *   the 20 ms of short naps, as balanced.
+ *   through gaps of up to 10 ms and their cores stay warm, however many of
+ *   them search; two sentinels and the 20 ms of short naps, as balanced.
+ *
+ * A worker that waits at a SYNC for a stolen task helps the thief. In a long
+ * wait without work to help with (1 ms), it naps between its looks for some,
+ * except in LACE_IDLE_PERFORMANCE.
  *
  * Without this call, the environment variable LACE_IDLE chooses: energy,
  * balanced or performance. Call before lace_start() or lace_start_external().

@@ -193,6 +193,19 @@ by a worker while all others wait at joins takes 0.39-0.49 of the time (24 and
 1.x) the wall time is 0.955 and the CPU time 0.929 of that with the chain; the
 largest gain is 20% on one workload, and none is slower by more than 0.5%.
 
+**Naps in long joins.** A worker that waited at a join used to spin all the
+time. In a chain of joins with one long task at its end, 192 workers on the
+machine with 4 sockets (96 cores) took 155 s of CPU time; with naps, they take
+10 s, and the long task is as fast. The length of the naps matters: with fixed
+naps of 20 µs that task took 1.5 times as long there, as every wake-up disturbs
+the busy thread on the same core. So a nap takes a hundredth of the wait, at
+most 100 µs. Different maximum lengths per worker, or a start after 5 or 20 ms
+instead of 1 ms, did not help. In mCRL2 (six workloads, 48, 96 and 192 workers
+on the same machine) naps cost 1.2% of the time (2.7% at 192 workers) and save
+7% of the CPU time. The price is in a burst of tasks spawned while all others
+wait at joins: it takes up to 1.5 times as long as when they spin. The
+performance idle mode does not nap.
+
 
 Steal storms
 ------------
@@ -241,6 +254,28 @@ where steals are cheap, it stayed lower, and stealing the 1 µs tasks paid:
 that storm ran in 1307 instead of 2060 ns per step (on 7.4 instead of 1.1
 cores). A higher threshold costs 4-10% on regions of 10000 tasks of 100 ns,
 and nothing in the suite.
+
+**The price of search.** A worker that found work searched for up to 1 ms
+after it, also if many others searched for the same few tasks: with little
+parallelism, most CPU time went to searching. Now search costs more the more
+workers search per working worker (see :doc:`design`). OpenCilk and WEWS let
+fewer thieves search as well, but count them; Lace samples instead, so that no
+counter is shared. In mCRL2 (as above) the time is the same as with Lace 2.10
+and the CPU time 0.865; without a price, but with the other changes since, the
+time is 0.990 and the CPU time 0.997. At twice the price the CPU time is 0.772,
+but workloads with short parallel phases take 4.4% longer, against 2.5% now
+and 1.0% without a price. Averages over the last 16 victims react to every
+short gap, which cost these workloads up to 8%; over 1024 and 4096 there is no
+difference.
+
+**Requests that stand.** A thief that found nothing asked its victim to share
+more, and one SPAWN answered. In a burst of tasks, most of them stayed private
+in this way until their owners came back from their first leaf. If the
+request stands until the next SYNC, a burst of 2 tasks of 100 µs per worker
+takes 0.65-0.9 of the time, and a tiled DSYRK with large tiles 1.04-1.36 times
+that of OpenCilk 3.0 instead of 1.18-2.35 (16-96 workers). Requests of all
+workers that wait at joins should not stand: that made mCRL2 workloads with
+tiny tasks 3-6% slower on an Intel machine.
 
 
 Sleeping and waking
@@ -297,7 +332,10 @@ them (3.0 instead of 5.1 µs on AMD), but with the helper woken by the caller
 
 * A steal that leaves work at the victim wakes as many sleepers as the victim
   has tasks left (one futex call), instead of a chain of single wake-ups:
-  regions of 1000-10000 tasks after a sleep start 10-14% faster.
+  regions of 1000-10000 tasks after a sleep start 10-14% faster. It now
+  leaves out the tasks that workers which search already can take. The thief
+  estimates their number from 32 workers at most: with 192 workers, bursts take
+  0.80 of the time that they take if it looks at all of them (0.98 with 96).
 * A steal while no sentinel watches wakes a sleeper too (a region after a long
   idle, when nobody watches the work that the stolen root task spawns).
   Without it the AMD suite was 0.9% slower (fft, quicksort 7-10%).
