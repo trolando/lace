@@ -1039,6 +1039,12 @@ typedef struct lace_worker_public {
     TailSplit ts;
     uint8_t allstolen;
 
+    /* A thief without luck asks this worker to share more tasks: once
+     * (LACE_REQUEST_ONCE: the next SPAWN or SYNC does), or until its next SYNC
+     * (LACE_REQUEST_STANDING: every SPAWN before it does), so that a worker
+     * which goes down to a long leaf leaves its whole path to the thieves. */
+#define LACE_REQUEST_ONCE 1
+#define LACE_REQUEST_STANDING 2
     LACE_ALIGN(LACE_PADDING_TARGET) uint8_t movesplit;
 } lace_worker_public;
 
@@ -1697,7 +1703,7 @@ lace_task* NAME##_SPAWN(lace_worker* _lace_worker$FUN_ARGS)
 
     lace_worker_public *wt = lace_worker_public_of(_lace_worker);
     if (LACE_UNLIKELY(_lace_worker->allstolen)) {
-        if (wt->movesplit) wt->movesplit = 0;
+        if (wt->movesplit == LACE_REQUEST_ONCE) wt->movesplit = 0;
         head = (uint32_t)(lace_head - _lace_worker->dq);
         ts.ts.tail = head;
         ts.ts.split = head+1;
@@ -1711,7 +1717,7 @@ lace_task* NAME##_SPAWN(lace_worker* _lace_worker$FUN_ARGS)
         newsplit = (split + head + 2)/2;
         atomic_store_explicit(&wt->ts.ts.split, newsplit, memory_order_release);
         _lace_worker->split = _lace_worker->dq + newsplit;
-        wt->movesplit = 0;
+        if (wt->movesplit == LACE_REQUEST_ONCE) wt->movesplit = 0;
         PR_COUNTSPLITS(_lace_worker, CTR_split_grow);
     }
 
