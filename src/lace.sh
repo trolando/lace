@@ -1049,6 +1049,12 @@ typedef struct _Worker {
 
     char pad1[PAD(P_SZ+sizeof(TailSplit)+1, LACE_PADDING_TARGET)];
 
+    /* A thief without luck asks this worker to share more tasks: once
+     * (LACE_REQUEST_ONCE: the next SPAWN or SYNC does), or until its next SYNC
+     * (LACE_REQUEST_STANDING: every SPAWN before it does), so that a worker
+     * which goes down to a long leaf leaves its whole path to the thieves. */
+#define LACE_REQUEST_ONCE 1
+#define LACE_REQUEST_STANDING 2
     uint8_t movesplit;
 } Worker;
 
@@ -1468,7 +1474,7 @@ void NAME##_SPAWN(WorkerP *w, Task *__dq_head $FUN_ARGS)
  
     Worker *wt = lace_worker_public_of(w);
     if (LACE_UNLIKELY(w->allstolen)) {
-        if (wt->movesplit) wt->movesplit = 0;
+        if (wt->movesplit == LACE_REQUEST_ONCE) wt->movesplit = 0;
         head = (uint32_t)(__dq_head - w->dq);
         ts.ts.tail = head;
         ts.ts.split = head + 1;
@@ -1482,7 +1488,7 @@ void NAME##_SPAWN(WorkerP *w, Task *__dq_head $FUN_ARGS)
         newsplit = (split + head + 2)/2;
         atomic_store_explicit(&wt->ts.ts.split, newsplit, memory_order_release);
         w->split = w->dq + newsplit;
-        wt->movesplit = 0;
+        if (wt->movesplit == LACE_REQUEST_ONCE) wt->movesplit = 0;
         PR_COUNTSPLITS(w, CTR_split_grow);
     }
 }

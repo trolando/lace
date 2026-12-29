@@ -1619,6 +1619,19 @@ lace_bal_earn(const lace_bal_mark *m, uint64_t d, int stolen)
  * for the tasks its victim has left, unless no sentinel watches, and it does
  * not prefer that victim for its next steals. */
 static LACE_TLS int lace_last_worth = 1;
+
+/* Ask the victim to share more tasks (movesplit), once or until its next SYNC.
+ * If all its shared tasks are stolen, it shares its next one anyway, so then
+ * only a standing request makes a difference. Returns 1 if it asked. */
+LACE_NO_SANITIZE_THREAD
+static inline int
+lace_request(Worker *victim, int standing)
+{
+    const uint8_t request = standing ? LACE_REQUEST_STANDING : LACE_REQUEST_ONCE;
+    if (victim->movesplit >= request || (!standing && victim->allstolen)) return 0;
+    victim->movesplit = request;
+    return 1;
+}
 #define LACE_IDLE_FUTEX_TIMEOUT_MIN 100
 #ifndef LACE_IDLE_FUTEX_TIMEOUT_MAX
 /* With sentinels, a sleeping worker is woken when work appears, so the
@@ -2437,10 +2450,14 @@ lace_thief_worker(Worker *word)
  * Steal a task from the victim and run it. Returns LACE_STOLEN, or
  * LACE_STOLEN_LAST if it was the last shared task of the victim; LACE_BUSY
  * if another thief won the race; LACE_NOWORK if there was nothing to steal.
+ * Then it asks the victim to share more, once or (standing) until its next
+ * SYNC. A worker asks for the latter only if it searches and its last steal
+ * was worthwhile: a standing request makes the victim share all the tasks it
+ * spawns, also tiny ones.
  */
 LACE_NO_SANITIZE_THREAD
 static LACE_NOINLINE Worker*
-lace_steal(WorkerP *self, Task *__dq_head, Worker *victim)
+lace_steal(WorkerP *self, Task *__dq_head, Worker *victim, int standing)
 {
     if (victim != NULL && !victim->allstolen) {
         TailSplitNA ts;
@@ -2514,12 +2531,9 @@ lace_steal(WorkerP *self, Task *__dq_head, Worker *victim)
             lace_time_event(self, 7);
             return LACE_BUSY;
         }
-
-        if (victim->movesplit == 0) {
-            victim->movesplit = 1;
-            PR_COUNTSPLITS(self, CTR_split_req);
-        }
     }
+
+    if (victim != NULL && lace_request(victim, standing)) { PR_COUNTSPLITS(self, CTR_split_req); }
 
     lace_time_event(self, 7);
     return LACE_NOWORK;
@@ -2596,7 +2610,7 @@ lace_leapfrog_body(WorkerP *__lace_worker, Task *__lace_dq_head)
 #if LACE_COUNT_STEALS
             __lace_worker->leap_task = t;
 #endif
-            Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim);
+            Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim, 0);
 #if LACE_COUNT_STEALS
             __lace_worker->leap_task = NULL;
 #endif
@@ -2674,7 +2688,7 @@ TASK(void, lace_steal_random)
         Worker* victim = workers[lace_random_victim(__lace_worker, __lace_worker->worker, n_workers)];
 
         PR_COUNTSTEALS(__lace_worker, CTR_steal_tries);
-        Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim);
+        Worker *res = lace_steal(__lace_worker, __lace_dq_head, victim, 0);
         if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
             PR_COUNTSTEALS(__lace_worker, CTR_steals);
         } else if (res == LACE_BUSY) {
@@ -2820,11 +2834,13 @@ lace_nap(atomic_int *quit, unsigned int seen_release)
 static inline int
 lace_peek(Worker *victim)
 {
-    if (victim == NULL || victim->allstolen) return 0;
-    TailSplitNA ts;
-    ts.v = atomic_load_explicit(&victim->ts.v, memory_order_relaxed);
-    if (ts.ts.tail < ts.ts.split) return 1;
-    if (victim->movesplit == 0) victim->movesplit = 1;
+    if (victim == NULL) return 0;
+    if (!victim->allstolen) {
+        TailSplitNA ts;
+        ts.v = atomic_load_explicit(&victim->ts.v, memory_order_relaxed);
+        if (ts.ts.tail < ts.ts.split) return 1;
+    }
+    (void)lace_request(victim, lace_last_worth);
     return 0;
 }
 
@@ -2950,7 +2966,7 @@ lace_steal_loop_body(WorkerP *__lace_worker, Task *__lace_dq_head, atomic_int *q
 
             PR_COUNTSTEALS(__lace_worker, CTR_steal_tries);
             const uint64_t steal_t0 = lace_now_ns();
-            Worker* res = lace_steal(__lace_worker, __lace_dq_head, *victim);
+            Worker* res = lace_steal(__lace_worker, __lace_dq_head, *victim, lace_last_worth);
             if (res == LACE_STOLEN || res == LACE_STOLEN_LAST) {
                 PR_COUNTSTEALS(__lace_worker, CTR_steals);
                 last_victim = (unsigned int)(victim - workers);
