@@ -54,7 +54,7 @@
 
 // Lace version
 #define LACE_VERSION_MAJOR 2
-#define LACE_VERSION_MINOR 10
+#define LACE_VERSION_MINOR 11
 #define LACE_VERSION_PATCH 0
 
 #if defined(_MSC_VER) && !defined(__clang__)
